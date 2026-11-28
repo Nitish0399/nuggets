@@ -1,0 +1,7 @@
+.arduino/
+build/
+.DS_Store
+.venv/
+__pycache__/
+*.log
+VoiceConfig.h
