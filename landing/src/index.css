@@ -21,10 +21,15 @@
 @layer base {
   html {
     scroll-behavior: smooth;
+    caret-color: transparent;
   }
 
   body {
     @apply m-0 bg-cream font-sans text-ink antialiased;
+  }
+
+  :where(input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]) {
+    caret-color: auto;
   }
 
   ::selection {
@@ -92,4 +97,136 @@
   50% {
     transform: rotate(2deg);
   }
+}
+
+.wordmark {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+  font-size: 1.65rem;
+  font-weight: 750;
+  letter-spacing: -0.075em;
+  line-height: 1;
+}
+
+.wordmark-symbol {
+  position: relative;
+  width: 1.12em;
+  aspect-ratio: 1;
+  overflow: hidden;
+  flex: none;
+}
+
+.wordmark-symbol img {
+  position: absolute;
+  top: -43%;
+  left: -51%;
+  width: 200%;
+  max-width: none;
+  height: auto;
+}
+
+.store-header {
+  color: #f8f4ff;
+  background: rgb(24 20 31 / 97%);
+  border-bottom: 1px solid #ffffff1d;
+}
+
+.nav-link { color: #d5cddf; }
+.nav-link:hover { color: white; }
+
+.store-header .store-header-cta,
+.store-hero .hero-cta {
+  background: #e4d3fc;
+  color: #211832;
+  outline-color: #e4d3fc;
+}
+
+.store-header .store-header-cta:hover,
+.store-hero .hero-cta:hover { background: #f2e8ff; }
+
+.store-hero {
+  background: radial-gradient(ellipse at 80% 23%, #403052 0%, transparent 52%), #18141f;
+  color: #fffaff;
+}
+
+.store-hero-inner { padding-block: clamp(3.75rem, 8vw, 7rem); }
+.store-hero .text-ink-muted { color: #d3c7df; }
+.hero-title { font-size: clamp(4.15rem, 9vw, 8rem); }
+.hero-subtitle { color: #e5d3fc; }
+
+.hero-figure {
+  background: #ffffff09;
+  border: 1px solid #ffffff25;
+  border-radius: 2rem;
+  padding: clamp(0.8rem, 2vw, 1.35rem);
+  box-shadow: 0 24px 70px #130d1d66;
+  max-width: 430px;
+  width: 100%;
+  justify-self: center;
+}
+
+.benefits-section { background: #f1edf5; }
+.benefit-card { background: #fcfafd; border: 1px solid #e2dbe9; }
+.order-panel { background: linear-gradient(135deg, #f1e9fc, #e5d7f7); border: 1px solid #ded0ed; }
+
+.site-footer {
+  padding: clamp(0.75rem, 3.8vw, 3.25rem);
+  background: #111;
+  color: #b9b9b9;
+}
+
+.footer-panel {
+  max-width: 90rem;
+  margin-inline: auto;
+  padding: clamp(1.4rem, 3.2vw, 3rem);
+  background: #181818;
+  border-radius: clamp(1.2rem, 3vw, 2rem);
+}
+
+.footer-wordmark { color: #fff; font-size: clamp(2rem, 4vw, 3.1rem); }
+.footer-tagline { margin-top: 1.55rem; }
+.footer-grid { display: grid; gap: 2rem 3rem; margin-top: 2.3rem; }
+.footer-grid h2 { color: #f1f1f1; font-size: 1.2rem; font-weight: 650; margin-bottom: 0.4rem; }
+.footer-grid li + li { margin-top: 0.26rem; }
+.site-footer a:hover { color: white; text-decoration: underline; text-underline-offset: 0.2em; }
+.site-footer :focus-visible { outline: 2px solid #e4d3fc; outline-offset: 3px; }
+
+.footer-signup {
+  display: flex;
+  margin-top: 0.8rem;
+  border: 1px solid #646464;
+  border-radius: 0.8rem;
+  overflow: hidden;
+}
+
+.footer-signup:focus-within { outline: 2px solid #e4d3fc; outline-offset: 3px; }
+.footer-signup input { min-width: 0; width: 100%; padding: 0.8rem; outline: none; }
+.footer-signup input::placeholder { color: #a9a9a9; opacity: 1; }
+.footer-signup button { padding-inline: 1rem; color: white; font-size: 1.25rem; }
+.footer-signup button { cursor: pointer; }
+.footer-signup-status { margin-top: 0.45rem; font-size: 0.8rem; }
+.footer-grid .footer-socials { display: flex; flex-wrap: wrap; gap: 0.45rem 1rem; margin-top: 1rem; font-size: 0.88rem; }
+.footer-grid .footer-socials li { margin-top: 0; }
+
+.footer-bottom {
+  margin-top: 2.9rem;
+  border-top: 1px solid #494949;
+  padding-top: 1.8rem;
+  display: grid;
+  gap: 1.1rem;
+  font-size: 0.9rem;
+}
+
+.footer-bottom ul { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; }
+.footer-bottom li + li::before { content: '·'; margin-right: 0.5rem; }
+.footer-copyright { color: #a4a4a4; }
+
+@media (min-width: 600px) {
+  .footer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 380px) {
+  .store-header-cta { padding-inline: 0.9rem; }
 }
