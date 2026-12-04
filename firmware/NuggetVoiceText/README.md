@@ -1,47 +1,51 @@
-# Nugget voice test with serial replies
+# Nugget Wi-Fi voice with console text and speaker replies
 
-Targets an ESP32-S3-WROOM-1 N16R8 using the local Arduino ESP-SR MultiNet
-English command recognizer. “Hey Bubo” is configured as a prototype trigger.
-Verify recognition on the connected microphone.
+ESP32-S3 N16R8 prototype. Starts local recognition automatically at boot.
+Say “Hey Bubo”, pause briefly after the LED lights, then speak. Touching the
+sensor or sending `v` on USB also starts a recording. One second of silence
+sends the utterance (up to 10 seconds) over verified HTTPS. Nexus returns a
+single reply as UTF-8 JSON metadata plus mono 16 kHz PCM audio. The ESP32
+prints `Reply:` to USB serial at 115200 and plays that same reply through
+MAX98357A. Follow-up listening starts after playback and lasts eight seconds.
+The LED remains on during a conversation and goes off when it ends.
+Recognition ignores speaker playback to avoid triggering itself.
 
 | Part | Wiring |
 | --- | --- |
-| INMP441 | 3V3, GND, SCK GPIO4, WS GPIO5, SD GPIO6, L/R GND |
-| LED | GPIO7 through a 330 Ω resistor to anode, cathode to GND |
+| I2S mic | VDD=3V3, GND=GND, SCK=4, WS=5, SD=6, L/R=GND |
+| LED | GPIO18 -> 330/390 ohm resistor -> anode; cathode -> GND |
+| Touch module | VCC=3V3, GND=GND, SIG=13 (active HIGH) |
+| MAX98357A | VIN=3V3, GND=GND, SD=3V3, BCLK=15, LRC=16, DIN=17; GAIN open |
+| Speaker | Between amplifier SPK+ and SPK-, never GND |
 
-Before starting, disconnect the camera or verify that GPIO4–7 are available
-on the specific camera carrier. The sketch waits for `s` on the 115200-baud
-USB serial console before configuring the microphone and LED GPIOs.
+Unplug USB before wiring. Disconnect other peripherals using these pins.
+Local Wi-Fi, device token, HTTPS endpoint ending `/v1/device/voice/turn/stream`,
+and trusted CA are in git-ignored `VoiceConfig.h`. Provider API keys stay on
+the backend. The recording is processed by the backend's configured STT,
+reply, and TTS providers. This is a turn-based prototype, without barge-in.
 
-For network testing, set the Wi-Fi details, a claimed test Nugget's device
-token, the reachable HTTPS URL ending in `/v1/device/voice/turn/text`, and its
-trusted CA in a local copy of `VoiceConfig.example.h` named `VoiceConfig.h`.
-This file is ignored by Git. Use a TLS endpoint reachable from the ESP32.
-The board needs the current time to validate HTTPS certificates. It uses NTP
-when the clock is unset, or the Mac can send `t<Unix timestamp>` followed by
-a newline over USB before a turn.
+Serial commands: `v` start a manual turn; `w` check Wi-Fi and authenticated
+HTTPS settings while idle; `t<Unix timestamp>\n` synchronize TLS time over USB.
+NTP is used if time is unset. Wi-Fi connects when needed.
 
-The sketch uses two 4 MiB application slots and keeps the ESP-SR model
-partition at its standard offset. Build and upload from the parent directory:
+From the parent directory:
 
 ```sh
-make setup
-make libraries
 make upload PORT=/dev/cu.YOUR_BOARD
 make monitor PORT=/dev/cu.YOUR_BOARD
 ```
 
-For a USB monitor that sets the clock and starts recognition automatically,
-install `pyserial` in your Python environment and run this from the firmware
-directory instead of `make monitor`:
+Build uses ESP-SR models, custom 4 MiB application partitions, and the
+existing board-specific flash bootloader workaround. The microphone and
+speaker use separate I2S controllers. Replies are downloaded completely into PSRAM before playback to avoid network
+underruns. This adds time before speech starts. Playback amplitude is 25%
+of source PCM, with 5 ms ramps at each end to reduce clicks. Console logs
+report the source peak and near-full-scale sample count for diagnosis.
 
-```sh
-python NuggetVoiceText/monitor.py /dev/cu.YOUR_BOARD --probe
-```
-
-Say “Hey Bubo”, pause briefly after the LED lights, then speak. The first
-300 ms after detection give the wake phrase time to end. One second of silence
-sends the recording if it contains at least 300 ms of above-threshold audio. The LED remains on across replies. The firmware starts its
-eight-second follow-up window when it prints the reply to serial. After
-eight seconds without speech, the LED turns off. Expiry and request failures
-reset the recognizer so local wake listening resumes without a board reset.
+The local Nexus hardware runner is `nexus/.venv/bin/python -m tools.hardware_test.run`
+from the Nexus directory. It uses the isolated persistent `nexus_hardware_test`
+database, a synthetic claimed test device, provider settings from `.env`,
+and private TLS/device files under ignored `.local/`. It preserves credits
+and memory across restarts. This runner is for local hardware development.
+Backend log: `nexus/.local/nexus.log`. Changes to the Mac IP require updating
+the server certificate SAN and firmware URL before recompiling.

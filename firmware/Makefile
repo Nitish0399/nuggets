@@ -1,6 +1,6 @@
 CLI := arduino-cli --config-file arduino-cli.yaml
 FQBN := esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=esp_sr_16,USBMode=hwcdc,CDCOnBoot=cdc,UploadMode=cdc
-SKETCH := NuggetVoiceText
+SKETCH ?= NuggetVoiceText
 BUILD_DIR ?= build/$(SKETCH)
 
 .PHONY: setup libraries ports compile upload monitor
@@ -10,6 +10,7 @@ setup:
 
 libraries:
 	$(CLI) lib install ArduinoJson@7.4.2
+	$(CLI) lib install WebSockets@2.7.2
 
 ports:
 	$(CLI) board list

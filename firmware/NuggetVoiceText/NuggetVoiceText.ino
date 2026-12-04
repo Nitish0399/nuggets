@@ -23,8 +23,11 @@ extern "C" {
 #include "VoiceConfig.example.h"
 #endif
 
-constexpr uint8_t LED_PIN = 7;
+constexpr uint8_t LED_PIN = 18;
+constexpr uint8_t TOUCH_PIN = 13;
+constexpr int PLAYBACK_DIVISOR = 4; // Lower level to reduce amplifier clipping at 3.3 V.
 constexpr size_t SAMPLE_RATE = 16000;
+constexpr size_t MAX_REPLY_SAMPLES = SAMPLE_RATE * 30;
 constexpr size_t MAX_SAMPLES = SAMPLE_RATE * 10;
 constexpr size_t WAV_HEADER = 44;
 constexpr uint32_t FIRST_SPEECH_MS = 5000;
@@ -41,6 +44,7 @@ enum class State { Idle, Listening, Capturing, Recorded, Expired, Processing };
 std::atomic<State> state{State::Idle};
 std::atomic<int> disconnectReason{0};
 I2SClass microphone(I2S_NUM_0);
+I2SClass amplifier(I2S_NUM_1);
 uint8_t *wav = nullptr;
 size_t samples = 0;
 size_t voicedSamples = 0;
@@ -286,7 +290,7 @@ void checkNetwork() {
   if (!networkReady()) return;
   Serial.printf("Wi-Fi connected: IP=%s, RSSI=%d dBm.\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
   String settingsUrl = VOICE_URL;
-  settingsUrl.replace("/turn/text", "/settings");
+  settingsUrl = settingsUrl.substring(0, settingsUrl.lastIndexOf("/turn")) + "/settings";
   NetworkClientSecure tls;
   tls.setCACert(TLS_ROOT_CA);
   HTTPClient http;
@@ -302,6 +306,106 @@ void checkNetwork() {
   http.end();
 }
 
+bool writeSpeaker(const int16_t *data, size_t frames) {
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(data);
+  size_t remaining = frames * 2 * sizeof(int16_t);
+  while (remaining) {
+    const size_t sent = amplifier.write(bytes, remaining);
+    if (!sent) return false;
+    bytes += sent;
+    remaining -= sent;
+  }
+  return true;
+}
+
+bool stopSpeaker() {
+  // Flush queued speech with silence before reopening the microphone window.
+  int16_t silence[256] = {};
+  for (int i = 0; i < 16; ++i) {
+    if (!writeSpeaker(silence, 128)) return false;
+  }
+  delay(150);
+  return true;
+}
+
+class ReplyAudioStream : public Stream {
+ public:
+  ReplyAudioStream() : pcm(static_cast<int16_t *>(ps_malloc(MAX_REPLY_SAMPLES * sizeof(int16_t)))) {}
+  ~ReplyAudioStream() { free(pcm); }
+  ReplyAudioStream(const ReplyAudioStream &) = delete;
+  ReplyAudioStream &operator=(const ReplyAudioStream &) = delete;
+  using Print::write;
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+  bool allocated() const { return pcm != nullptr; }
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t *data, size_t length) override {
+    if (failed || !pcm) return 0;
+    for (size_t i = 0; i < length; ++i) {
+      if (!metadataReady) {
+        if (data[i] != '\n') {
+          if (metadata.length() >= 16384) { failed = true; return 0; }
+          metadata += char(data[i]);
+          continue;
+        }
+        JsonDocument document;
+        const auto error = deserializeJson(document, metadata);
+        const char *reply = document["reply"];
+        if (error || !reply) { failed = true; return 0; }
+        Serial.print("Reply: ");
+        Serial.println(reply);
+        metadata = "";
+        metadataReady = true;
+        continue;
+      }
+      if (!hasLowByte) {
+        lowByte = data[i];
+        hasLowByte = true;
+        continue;
+      }
+      if (audioSamples >= MAX_REPLY_SAMPLES) { failed = true; return 0; }
+      const int16_t sample = int16_t(uint16_t(lowByte) | (uint16_t(data[i]) << 8));
+      pcm[audioSamples++] = sample;
+      peak = max(peak, abs(int(sample)));
+      if (sample >= 32760 || sample <= -32760) ++clippedSamples;
+      hasLowByte = false;
+    }
+    return length;
+  }
+  bool complete() const { return metadataReady && !failed && !hasLowByte && audioSamples > 0; }
+  size_t samplesPlayed() const { return audioSamples; }
+  bool play() {
+    if (!complete()) return false;
+    Serial.printf("Buffered audio: %u ms, source peak=%d, near-full-scale samples=%u. Playback at 25%%.\n",
+      unsigned(audioSamples * 1000 / SAMPLE_RATE), peak, unsigned(clippedSamples));
+    int16_t stereo[512];
+    constexpr size_t FADE_SAMPLES = SAMPLE_RATE * 5 / 1000;
+    for (size_t offset = 0; offset < audioSamples;) {
+      const size_t frames = min(size_t(256), audioSamples - offset);
+      for (size_t i = 0; i < frames; ++i) {
+        const size_t position = offset + i;
+        int32_t sample = pcm[position] / PLAYBACK_DIVISOR;
+        // Short ramps prevent a discontinuity at the beginning/end of a reply.
+        const size_t edge = min(position, audioSamples - position - 1);
+        if (edge < FADE_SAMPLES) sample = sample * int32_t(edge) / FADE_SAMPLES;
+        stereo[i * 2] = stereo[i * 2 + 1] = int16_t(sample);
+      }
+      if (!writeSpeaker(stereo, frames)) return false;
+      offset += frames;
+    }
+    return true;
+  }
+ private:
+  int16_t *pcm;
+  String metadata;
+  bool metadataReady = false, failed = false, hasLowByte = false;
+  uint8_t lowByte = 0;
+  size_t audioSamples = 0, clippedSamples = 0;
+  int peak = 0;
+};
+
 bool sendTurn() {
   if (!networkReady()) return false;
   const size_t pcmBytes = samples * sizeof(int16_t);
@@ -311,13 +415,22 @@ bool sendTurn() {
   HTTPClient http;
   http.setTimeout(30000);
   if (!http.begin(tls, VOICE_URL)) return false;
+  const char *headers[] = {"Content-Type", "X-Conversation-ID", "X-Audio-Format", "X-Audio-Sample-Rate", "X-Audio-Channels"};
+  http.collectHeaders(headers, 5);
   http.addHeader("Content-Type", "audio/wav");
   http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
   http.addHeader("X-Turn-ID", turnId());
   if (!conversationId.isEmpty()) http.addHeader("X-Conversation-ID", conversationId);
+  ReplyAudioStream output;
+  if (!output.allocated()) {
+    Serial.println("Could not allocate reply audio buffer in PSRAM.");
+    http.end();
+    return false;
+  }
   const int status = http.POST(wav, WAV_HEADER + pcmBytes);
   if (status != HTTP_CODE_OK) {
     Serial.printf("Voice request failed (%d).\n", status);
+    if (status == HTTP_CODE_NOT_FOUND) conversationId.clear();
     if (status > 0) {
       JsonDocument error;
       if (!deserializeJson(error, http.getString())) {
@@ -327,35 +440,52 @@ bool sendTurn() {
     http.end();
     return false;
   }
-  JsonDocument response;
-  const auto parsed = deserializeJson(response, http.getString());
+  if (http.header("Content-Type") != "application/vnd.nuggets.voice" ||
+      http.header("X-Audio-Format") != "pcm_s16le" ||
+      http.header("X-Audio-Sample-Rate") != "16000" ||
+      http.header("X-Audio-Channels") != "1" || http.header("X-Conversation-ID").isEmpty()) {
+    Serial.println("Unexpected text/audio response format.");
+    http.end();
+    return false;
+  }
+  const String id = http.header("X-Conversation-ID");
+  const int received = http.writeToStream(&output);
   http.end();
-  const char *reply = response["data"]["reply"];
-  const char *id = response["data"]["conversation_id"];
-  if (parsed || !reply || !id) {
-    Serial.println("Invalid voice reply.");
+  // Never play partial or failed HTTP responses. Network transfer finishes
+  // before I2S playback starts, so Wi-Fi/TLS pauses cannot starve the speaker.
+  if (received <= 0 || !output.complete()) {
+    Serial.printf("Audio download interrupted: HTTP stream=%d.\n", received);
+    return false;
+  }
+  const bool played = output.play();
+  const bool flushed = stopSpeaker();
+  if (!played || !flushed) {
+    Serial.printf("Audio response interrupted: HTTP stream=%d, I2S error=%d.\n", received, amplifier.lastError());
     return false;
   }
   conversationId = id;
-  Serial.print("Reply: ");
-  Serial.println(reply);
-  Serial.flush();
+  Serial.printf("Playback complete: %u ms.\n", unsigned(output.samplesPlayed() * 1000 / SAMPLE_RATE));
   return true;
 }
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("Nugget text voice test. Send s to start after verifying GPIO4-7 are free of camera signals.");
+  delay(1000);
+  Serial.println("Nugget voice: mic=4/5/6, amp=15/16/17, LED=18, touch=13.");
+  startHardware();
 }
 
 void startHardware() {
   pinMode(LED_PIN, OUTPUT);
+  pinMode(TOUCH_PIN, INPUT);
   digitalWrite(LED_PIN, LOW);
   wav = static_cast<uint8_t *>(ps_malloc(WAV_HEADER + MAX_SAMPLES * sizeof(int16_t)));
   microphone.setPins(4, 5, -1, 6);
+  amplifier.setPins(15, 16, 17, -1);
   if (!wav || !microphone.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT,
-                               I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH)) {
-    Serial.println("Could not initialize the microphone or PSRAM.");
+                               I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH) ||
+      !amplifier.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)) {
+    Serial.println("Could not initialize the microphone, speaker, or PSRAM.");
     return;
   }
   WiFi.mode(WIFI_STA);
@@ -365,11 +495,15 @@ void startHardware() {
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   ready = startRecognition();
   if (!ready) Serial.println("Could not initialize local speech recognition.");
-  if (ready) Serial.println("Listening locally for Hey Bubo.");
+  if (ready) {
+    stopSpeaker();
+    Serial.println("Listening locally for Hey Bubo. Touch or send v to start manually; send w to check network.");
+  }
 }
 
 void loop() {
-  static bool attempted = false;
+  static int touchRaw = LOW, touchStable = LOW;
+  static uint32_t touchChangedAt = 0;
   if (Serial.available()) {
     const int command = Serial.read();
     if (command == 't') {
@@ -381,11 +515,22 @@ void loop() {
         const timeval clock = {time_t(seconds), 0};
         if (settimeofday(&clock, nullptr) == 0) Serial.println("Clock synchronized over USB.");
       }
-    } else if (!attempted && command == 's') {
-      attempted = true;
-      startHardware();
     } else if (ready && command == 'w' && state.load() == State::Idle) {
       checkNetwork();
+    } else if (ready && command == 'v' && state.load() == State::Idle) {
+      digitalWrite(LED_PIN, HIGH);
+      Serial.println("Manual recording. Speak now.");
+      listen(FIRST_SPEECH_MS);
+    }
+  }
+  const int touch = digitalRead(TOUCH_PIN);
+  if (touch != touchRaw) { touchRaw = touch; touchChangedAt = millis(); }
+  if (touch != touchStable && millis() - touchChangedAt >= 35) {
+    touchStable = touch;
+    if (ready && touch == HIGH && state.load() == State::Idle) {
+      digitalWrite(LED_PIN, HIGH);
+      Serial.println("Touch detected. Speak now.");
+      listen(FIRST_SPEECH_MS);
     }
   }
   if (ready && state.load() == State::Recorded) {
